@@ -19,9 +19,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const confidenceFill = document.getElementById("confidence-fill");
     const matrixGrid = document.getElementById("matrix-grid");
     
-    // Config toggles
+    // Config toggles & sliders
     const toggleMesh = document.getElementById("toggle-mesh");
     const toggleDepth = document.getElementById("toggle-depth");
+    const thresholdSlider = document.getElementById("threshold-slider");
+    const thresholdValue = document.getElementById("threshold-value");
 
     // MediaPipe Hand connections structure
     const HAND_CONNECTIONS = [
@@ -33,42 +35,93 @@ document.addEventListener("DOMContentLoaded", () => {
         [5, 9], [9, 13], [13, 17], [0, 17] // Palm MCP loop
     ];
 
-    // App state variables
+    // Engine & App states
+    let modelWeights = null;
+    let handLandmarker = null;
     let stream = null;
-    let ws = null;
     let isCameraActive = false;
-    let isProcessing = false;
-    let frameIntervalId = null;
-
-    // --- DEPLOYMENT CONFIGURATION ---
-    // If deploying the static frontend on Vercel and backend on Render,
-    // set your Render app host below (e.g., "my-sign-app.onrender.com").
-    const RENDER_BACKEND_HOST = "sign-language-recognition-system.onrender.com"; 
-
-    const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    let wsUrl = `${wsProtocol}//${window.location.host}/ws/predict`;
-    let predictUrl = "/predict";
-
-    // Automatically route to Render if running on Vercel
-    if (window.location.host.includes("vercel.app") && RENDER_BACKEND_HOST) {
-        wsUrl = `wss://${RENDER_BACKEND_HOST}/ws/predict`;
-        predictUrl = `https://${RENDER_BACKEND_HOST}/predict`;
-    }
-
-    let useWebSocket = true;
-    let lastSpokenWord = "";
+    let lastVideoTime = -1;
+    let animationFrameId = null;
+    let minConfidenceThreshold = 0.70;
     
-    // Performance metrics
+    // Performance & Voice state
     let lastFrameTime = performance.now();
     let fpsSamples = [];
-    let frameSendTime = 0;
-    
-    // Create an offline canvas for grabbing frame data URLs
-    const offlineCanvas = document.createElement("canvas");
-    const offlineCtx = offlineCanvas.getContext("2d");
+    let lastSpokenWord = "";
+
+    // Highlight vocabulary items helper
+    const vocabElements = {};
+    document.querySelectorAll(".vocab-item").forEach(item => {
+        const text = item.textContent.trim().toUpperCase().replace(/\s+/g, "_");
+        vocabElements[text] = item;
+    });
+
+    // Update threshold slider events
+    if (thresholdSlider && thresholdValue) {
+        thresholdSlider.addEventListener("input", (e) => {
+            const val = e.target.value;
+            thresholdValue.textContent = `${val}%`;
+            minConfidenceThreshold = val / 100;
+        });
+    }
+
+    // Initialize Client-Side AI Engine (load JSON weights & MediaPipe model)
+    async function initEngine() {
+        try {
+            connectionStatus.textContent = "Loading...";
+            connectionStatus.className = "stat-value status-offline";
+            
+            // 1. Get model weights (fallback to global window.modelWeights if fetch fails or use directly)
+            if (window.modelWeights) {
+                modelWeights = window.modelWeights;
+                console.log("Model weights loaded from script:", modelWeights.classes);
+            } else {
+                const response = await fetch("model_weights.json");
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                modelWeights = await response.json();
+                console.log("Model weights loaded via fetch:", modelWeights.classes);
+            }
+            
+            // 2. Setup Fileset Resolver for WASM Tasks-Vision
+            const vision = await mpTasksVision.FilesetResolver.forVisionTasks(
+                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm"
+            );
+            
+            // 3. Load HandLandmarker
+            handLandmarker = await mpTasksVision.HandLandmarker.createFromOptions(vision, {
+                baseOptions: {
+                    modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                    delegate: "GPU"
+                },
+                runningMode: "VIDEO",
+                numHands: 1
+            });
+            
+            connectionStatus.textContent = "Ready (WASM)";
+            connectionStatus.className = "stat-value status-online";
+            console.log("MediaPipe HandLandmarker initialized successfully.");
+            
+            // Enable Camera Button once model is ready
+            btnCamera.disabled = false;
+        } catch (error) {
+            console.error("Engine loading failed:", error);
+            connectionStatus.textContent = "Err Loading";
+            connectionStatus.className = "stat-value status-offline";
+        }
+    }
+
+    // Pre-load the engine on page load
+    btnCamera.disabled = true; // Wait for engine to load
+    initEngine();
 
     // Start/Stop Webcam
     btnCamera.addEventListener("click", async () => {
+        if (!handLandmarker || !modelWeights) {
+            alert("Please wait, the AI engine is still initializing.");
+            return;
+        }
         if (isCameraActive) {
             stopWebcam();
         } else {
@@ -80,7 +133,7 @@ document.addEventListener("DOMContentLoaded", () => {
     async function startWebcam() {
         try {
             btnCamera.disabled = true;
-            btnCamera.textContent = "Connecting...";
+            btnCamera.textContent = "Opening Camera...";
             
             stream = await navigator.mediaDevices.getUserMedia({
                 video: {
@@ -93,7 +146,6 @@ document.addEventListener("DOMContentLoaded", () => {
             
             video.srcObject = stream;
             
-            // Wait for video metadata to load to get dimensions
             video.onloadedmetadata = () => {
                 video.play();
                 isCameraActive = true;
@@ -104,8 +156,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 placeholderText.style.display = "none";
                 hudOverlay.style.display = "block";
                 
-                // Initialize WebSocket connection
-                connectWebSocket();
+                // Begin prediction loop
+                startPredictionLoop();
             };
         } catch (err) {
             console.error("Error accessing webcam: ", err);
@@ -129,245 +181,263 @@ document.addEventListener("DOMContentLoaded", () => {
         placeholderText.style.display = "flex";
         hudOverlay.style.display = "none";
         
-        // Reset states
-        isProcessing = false;
+        // Stop Loop
+        if (animationFrameId) {
+            cancelAnimationFrame(animationFrameId);
+            animationFrameId = null;
+        }
+        
         trackingStatus.textContent = "Inactive";
         trackingStatus.className = "stat-value status-inactive";
         
         // Reset outputs
         resetOutputs();
         
-        // Disconnect WebSocket
-        if (ws) {
-            ws.close();
-        }
-        
         // Clear canvas
         ctx.clearRect(0, 0, canvas.width, canvas.height);
     }
 
-    // Connect WebSocket
-    function connectWebSocket() {
-        connectionStatus.textContent = "Connecting...";
-        connectionStatus.className = "stat-value";
-        useWebSocket = true;
+    // Landmark normalization (Exact JS translation of Python's train.py:normalize_landmarks)
+    function normalizeLandmarks(landmarks) {
+        // Translate wrist (0) to origin
+        const wrist = landmarks[0];
+        const translated = landmarks.map(lm => ({
+            x: lm.x - wrist.x,
+            y: lm.y - wrist.y,
+            z: lm.z - wrist.z
+        }));
         
-        try {
-            ws = new WebSocket(wsUrl);
+        // Scale relative to distance from wrist (0) to middle MCP (9)
+        const mcp9 = translated[9];
+        let scaleFactor = Math.sqrt(mcp9.x * mcp9.x + mcp9.y * mcp9.y + mcp9.z * mcp9.z);
+        if (scaleFactor === 0) {
+            scaleFactor = 1.0; // Avoid division by zero
+        }
+        
+        // Flatten into 1D array of 63 components (21 landmarks x 3 coordinates)
+        const flatNormalized = [];
+        for (let i = 0; i < translated.length; i++) {
+            flatNormalized.push(translated[i].x / scaleFactor);
+            flatNormalized.push(translated[i].y / scaleFactor);
+            flatNormalized.push(translated[i].z / scaleFactor);
+        }
+        
+        return flatNormalized;
+    }
+
+    // MLP Forward Propagation
+    function relu(x) {
+        return Math.max(0, x);
+    }
+
+    function softmax(arr) {
+        const max = Math.max(...arr);
+        const exps = arr.map(x => Math.exp(x - max));
+        const sum = exps.reduce((a, b) => a + b, 0);
+        return exps.map(x => x / sum);
+    }
+
+    function predictSign(flatFeatures, weightsData) {
+        let current = flatFeatures;
+        
+        // MLP Hidden & Output layers forward pass
+        for (let l = 0; l < weightsData.weights.length; l++) {
+            const W = weightsData.weights[l]; // weight matrix
+            const b = weightsData.biases[l];   // bias vector
+            const nextDim = b.length;
+            const next = new Array(nextDim).fill(0);
             
-            ws.onopen = () => {
-                console.log("WebSocket connected.");
-                useWebSocket = true;
-                connectionStatus.textContent = "Online";
-                connectionStatus.className = "stat-value status-online";
+            for (let j = 0; j < nextDim; j++) {
+                let sum = b[j];
+                for (let i = 0; i < current.length; i++) {
+                    sum += current[i] * W[i][j];
+                }
+                // Apply ReLU for hidden layers, linear for output layer
+                next[j] = (l < weightsData.weights.length - 1) ? relu(sum) : sum;
+            }
+            current = next;
+        }
+        
+        // Compute softmax probabilities
+        const probs = softmax(current);
+        
+        // Argmax to find class
+        let maxIdx = 0;
+        let maxVal = probs[0];
+        for (let i = 1; i < probs.length; i++) {
+            if (probs[i] > maxVal) {
+                maxVal = probs[i];
+                maxIdx = i;
+            }
+        }
+        
+        return {
+            prediction: weightsData.classes[maxIdx],
+            confidence: maxVal,
+            probabilities: probs
+        };
+    }
+
+    // Active prediction animation loop
+    function startPredictionLoop() {
+        function tick() {
+            if (!isCameraActive) return;
+            
+            if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+                lastVideoTime = video.currentTime;
                 
-                // Begin frame capture loop once socket is open
-                startFrameLoop();
-            };
-            
-            ws.onclose = () => {
-                console.log("WebSocket disconnected.");
-                if (useWebSocket && isCameraActive) {
-                    console.log("WebSocket connection closed. Falling back to HTTP POST.");
-                    useWebSocket = false;
-                    connectionStatus.textContent = "HTTP Fallback";
-                    connectionStatus.className = "stat-value status-online";
-                    startFrameLoop();
-                } else if (!isCameraActive) {
-                    connectionStatus.textContent = "Offline";
-                    connectionStatus.className = "stat-value status-offline";
-                    trackingStatus.textContent = "Inactive";
-                    trackingStatus.className = "stat-value status-inactive";
-                    stopFrameLoop();
+                // Align canvas resolution with video dimensions
+                if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
                 }
-            };
-            
-            ws.onerror = (error) => {
-                console.error("WebSocket error: ", error);
-                if (useWebSocket && isCameraActive) {
-                    console.log("WebSocket failed. Falling back to HTTP POST.");
-                    useWebSocket = false;
-                    connectionStatus.textContent = "HTTP Fallback";
-                    connectionStatus.className = "stat-value status-online";
-                    startFrameLoop();
-                }
-            };
-            
-            ws.onmessage = (event) => {
-                const rtt = Math.round(performance.now() - frameSendTime);
-                latencyCounter.textContent = `${rtt} ms`;
-                calculateFPS();
-                const result = JSON.parse(event.data);
-                handlePredictionResult(result);
-                isProcessing = false;
-            };
-        } catch (e) {
-            console.error("WebSocket construction failed. Falling back to HTTP POST: ", e);
-            useWebSocket = false;
-            connectionStatus.textContent = "HTTP Fallback";
-            connectionStatus.className = "stat-value status-online";
-            startFrameLoop();
-        }
-    }
-
-    // Capture Frame Loop
-    function startFrameLoop() {
-        isProcessing = false;
-        
-        function loop() {
-            if (!isCameraActive) {
-                return;
-            }
-            if (useWebSocket && (!ws || ws.readyState !== WebSocket.OPEN)) {
-                return;
-            }
-            
-            if (!isProcessing) {
-                sendFrame();
-            }
-            
-            if (useWebSocket) {
-                frameIntervalId = requestAnimationFrame(loop);
-            } else {
-                // Rate limit HTTP requests to ~10 FPS (100ms) to avoid serverless rate limiting/blocking
-                frameIntervalId = setTimeout(() => {
-                    requestAnimationFrame(loop);
-                }, 100);
-            }
-        }
-        
-        if (useWebSocket) {
-            frameIntervalId = requestAnimationFrame(loop);
-        } else {
-            frameIntervalId = setTimeout(() => {
-                requestAnimationFrame(loop);
-            }, 100);
-        }
-    }
-
-    function stopFrameLoop() {
-        if (frameIntervalId) {
-            if (useWebSocket) {
-                cancelAnimationFrame(frameIntervalId);
-            } else {
-                clearTimeout(frameIntervalId);
-            }
-            frameIntervalId = null;
-        }
-    }
-
-    // Capture and send frame
-    function sendFrame() {
-        if (video.videoWidth === 0 || video.videoHeight === 0) return;
-        
-        if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            offlineCanvas.width = video.videoWidth;
-            offlineCanvas.height = video.videoHeight;
-        }
-        
-        isProcessing = true;
-        frameSendTime = performance.now();
-        offlineCtx.drawImage(video, 0, 0, offlineCanvas.width, offlineCanvas.height);
-        const dataUrl = offlineCanvas.toDataURL("image/jpeg", 0.6);
-        
-        if (useWebSocket && ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(dataUrl);
-        } else {
-            // HTTP POST Fallback
-            fetch(predictUrl, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json"
-                },
-                body: JSON.stringify({ image_base64: dataUrl })
-            })
-            .then(res => {
-                if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
-                return res.json();
-            })
-            .then(result => {
-                const rtt = Math.round(performance.now() - frameSendTime);
-                latencyCounter.textContent = `${rtt} ms`;
-                calculateFPS();
-                handlePredictionResult(result);
-                isProcessing = false;
-            })
-            .catch(err => {
-                console.error("HTTP Predict error:", err);
-                isProcessing = false;
-            });
-        }
-    }
-
-    // Handle results returned from Python Backend
-    function handlePredictionResult(result) {
-        // Clear canvas
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        
-        if (result.detected) {
-            trackingStatus.textContent = "Active";
-            trackingStatus.className = "stat-value status-active";
-            
-            // Draw skeleton landmarks
-            if (toggleMesh.checked) {
-                drawHandLandmarks(result.landmarks);
-            }
-            
-            // Render prediction output (CONFIDENCE >= 70% requirement)
-            const confidence = result.confidence;
-            const confidencePct = (confidence * 100).toFixed(1);
-            
-            outputConfidence.textContent = `${confidencePct}%`;
-            confidenceFill.style.width = `${confidencePct}%`;
-            
-            // Apply gradient color classes based on confidence levels
-            if (confidence < 0.70) {
-                confidenceFill.className = "confidence-fill low-conf";
-                outputWord.textContent = "Sign not recognized";
-                outputWord.className = "unrecognized";
-                lastSpokenWord = "";
-            } else {
-                confidenceFill.className = "confidence-fill high-conf";
-                outputWord.textContent = result.prediction;
-                outputWord.className = "recognized";
                 
-                // Speak the recognized sign if it changes
-                if (result.prediction !== lastSpokenWord) {
-                    lastSpokenWord = result.prediction;
-                    speakWord(result.prediction);
+                const startTime = performance.now();
+                
+                // Run local MediaPipe Hand Detection
+                const results = handLandmarker.detectForVideo(video, startTime);
+                
+                // Clear overlay canvas
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                
+                if (results.handLandmarks && results.handLandmarks.length > 0) {
+                    const landmarks = results.handLandmarks[0];
+                    
+                    trackingStatus.textContent = "Active";
+                    trackingStatus.className = "stat-value status-online";
+                    
+                    // 1. Predict gesture first
+                    const normalized = normalizeLandmarks(landmarks);
+                    const predictionResult = predictSign(normalized, modelWeights);
+                    
+                    const confidence = predictionResult.confidence;
+                    const confidencePct = (confidence * 100).toFixed(1);
+                    const hasHighConf = confidence >= minConfidenceThreshold;
+                    const displayWord = hasHighConf ? predictionResult.prediction.replace(/_/g, " ") : "Sign not recognized";
+                    const rawWord = predictionResult.prediction;
+                    
+                    // 2. Draw Hand Overlay (with bounding box and label)
+                    if (toggleMesh.checked) {
+                        drawHandLandmarks(landmarks, displayWord, hasHighConf ? `${confidencePct}%` : "", hasHighConf);
+                    }
+                    
+                    // 3. Update UI telemetry
+                    const inferenceTime = Math.round(performance.now() - startTime);
+                    latencyCounter.textContent = `${inferenceTime} ms`;
+                    calculateFPS();
+                    
+                    outputConfidence.textContent = `${confidencePct}%`;
+                    confidenceFill.style.width = `${confidencePct}%`;
+                    
+                    if (!hasHighConf) {
+                        confidenceFill.className = "confidence-fill low-conf";
+                        outputWord.textContent = "Sign not recognized";
+                        outputWord.className = "unrecognized";
+                        clearVocabHighlights();
+                        lastSpokenWord = "";
+                    } else {
+                        confidenceFill.className = "confidence-fill high-conf";
+                        outputWord.textContent = displayWord;
+                        outputWord.className = "recognized";
+                        
+                        // Highlight in vocabulary
+                        highlightVocab(rawWord);
+                        
+                        // Trigger voice synthesis once on word change
+                        if (rawWord !== lastSpokenWord) {
+                            lastSpokenWord = rawWord;
+                            speakWord(displayWord);
+                        }
+                    }
+                    
+                    // Draw real-time coordinates matrix console
+                    renderCoordinateMatrix(landmarks);
+                } else {
+                    trackingStatus.textContent = "Searching...";
+                    trackingStatus.className = "stat-value";
+                    
+                    // No Hand Detected
+                    outputWord.textContent = "Sign not recognized";
+                    outputWord.className = "unrecognized";
+                    outputConfidence.textContent = "0.0%";
+                    confidenceFill.style.width = "0%";
+                    confidenceFill.className = "confidence-fill";
+                    
+                    clearVocabHighlights();
+                    lastSpokenWord = "";
+                    matrixGrid.innerHTML = `<div class="matrix-empty">No Hand Detected in Frame</div>`;
+                    
+                    calculateFPS();
+                    latencyCounter.textContent = "0 ms";
                 }
             }
             
-            // Render coordinate stream matrix
-            renderCoordinateMatrix(result.landmarks);
-            
-        } else {
-            trackingStatus.textContent = "Searching...";
-            trackingStatus.className = "stat-value";
-            
-            // No hand detected
-            outputWord.textContent = "Sign not recognized";
-            outputWord.className = "unrecognized";
-            outputConfidence.textContent = "0.0%";
-            confidenceFill.style.width = "0%";
-            confidenceFill.className = "confidence-fill";
-            
-            lastSpokenWord = ""; // Reset speaker
-            matrixGrid.innerHTML = `<div class="matrix-empty">No Hand Detected in Frame</div>`;
+            animationFrameId = requestAnimationFrame(tick);
         }
+        
+        animationFrameId = requestAnimationFrame(tick);
     }
 
-    // Draw hand skeleton links and key points
-    function drawHandLandmarks(landmarks) {
+    // Draw hand skeleton links, key points, bounding box, and tags (like handtrack.js)
+    function drawHandLandmarks(landmarks, displayWord, pctStr, hasHighConf) {
         const w = canvas.width;
         const h = canvas.height;
         
-        // 1. Draw connections
-        ctx.strokeStyle = "rgba(99, 102, 241, 0.7)"; // Neon indigo line
+        // 1. Calculate Bounding Box
+        let minX = 1, minY = 1, maxX = 0, maxY = 0;
+        for (const lm of landmarks) {
+            if (lm.x < minX) minX = lm.x;
+            if (lm.y < minY) minY = lm.y;
+            if (lm.x > maxX) maxX = lm.x;
+            if (lm.y > maxY) maxY = lm.y;
+        }
+        
+        // Add padding
+        const padding = 0.05;
+        minX = Math.max(0, minX - padding);
+        minY = Math.max(0, minY - padding);
+        maxX = Math.min(1, maxX + padding);
+        maxY = Math.min(1, maxY + padding);
+        
+        const boxX = minX * w;
+        const boxY = minY * h;
+        const boxW = (maxX - minX) * w;
+        const boxH = (maxY - minY) * h;
+        
+        // 2. Draw Bounding Box Rectangle (Green if recognized, Red if not)
+        ctx.strokeStyle = hasHighConf ? "rgba(16, 185, 129, 0.85)" : "rgba(239, 68, 68, 0.65)";
         ctx.lineWidth = 3;
+        ctx.lineJoin = "round";
+        ctx.shadowBlur = 8;
+        ctx.shadowColor = hasHighConf ? "#10b981" : "#ef4444";
+        ctx.strokeRect(boxX, boxY, boxW, boxH);
         ctx.shadowBlur = 0;
+        
+        // 3. Draw Bounding Box Label Tag
+        const labelText = pctStr ? `${displayWord} (${pctStr})` : displayWord;
+        ctx.font = "bold 13px 'Plus Jakarta Sans', sans-serif";
+        const textWidth = ctx.measureText(labelText).width;
+        const labelHeight = 22;
+        const labelWidth = textWidth + 14;
+        
+        ctx.fillStyle = hasHighConf ? "rgba(16, 185, 129, 0.95)" : "rgba(239, 68, 68, 0.85)";
+        
+        ctx.beginPath();
+        if (typeof ctx.roundRect === "function") {
+            ctx.roundRect(boxX - 1.5, boxY - labelHeight, labelWidth, labelHeight, [5, 5, 0, 0]);
+        } else {
+            ctx.rect(boxX - 1.5, boxY - labelHeight, labelWidth, labelHeight);
+        }
+        ctx.fill();
+        
+        ctx.fillStyle = "#ffffff";
+        ctx.textBaseline = "middle";
+        ctx.fillText(labelText, boxX + 6, boxY - labelHeight / 2);
+        
+        // 4. Draw connections
+        ctx.strokeStyle = "rgba(99, 102, 241, 0.75)"; // Glowing indigo
+        ctx.lineWidth = 4;
+        ctx.lineCap = "round";
         
         for (const conn of HAND_CONNECTIONS) {
             const pt1 = landmarks[conn[0]];
@@ -381,84 +451,58 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         }
         
-        // 2. Draw landmark points
+        // 5. Draw landmarks (nodes)
         for (let i = 0; i < landmarks.length; i++) {
             const pt = landmarks[i];
             
             ctx.beginPath();
-            ctx.arc(pt.x * w, pt.y * h, 5, 0, 2 * Math.PI);
+            let baseRadius = 5;
             
-            // Glow depth styling
             if (toggleDepth.checked) {
-                // Closer z = negative = glowing violet, Further z = positive = fading blue
-                // Map z depth to radius and color
-                const depthScale = Math.max(2, Math.min(10, 6 - (pt.z * 15)));
-                ctx.arc(pt.x * w, pt.y * h, depthScale, 0, 2 * Math.PI);
+                baseRadius = Math.max(2, Math.min(12, 6 - (pt.z * 25)));
             }
             
-            // Different colors for fingertips
+            ctx.arc(pt.x * w, pt.y * h, baseRadius, 0, 2 * Math.PI);
+            
             const isFingertip = [4, 8, 12, 16, 20].includes(i);
             if (isFingertip) {
                 ctx.fillStyle = "#ec4899"; // Neon pink tips
                 ctx.shadowColor = "#ec4899";
-                ctx.shadowBlur = 10;
-            } else if (i === 0) {
-                ctx.fillStyle = "#3b82f6"; // Blue wrist
-                ctx.shadowColor = "#3b82f6";
                 ctx.shadowBlur = 8;
+            } else if (i === 0) {
+                ctx.fillStyle = "#3b82f6"; // Electric blue wrist
+                ctx.shadowColor = "#3b82f6";
+                ctx.shadowBlur = 10;
             } else {
                 ctx.fillStyle = "#a855f7"; // Violet joints
                 ctx.shadowBlur = 0;
             }
-            
             ctx.fill();
         }
-        
-        // Reset shadow properties for other drawing calls
         ctx.shadowBlur = 0;
     }
 
-    // Render coordinates in the HUD console grid
+    // Render coordinate matrix values in HUD console panel
     function renderCoordinateMatrix(landmarks) {
         matrixGrid.innerHTML = "";
         
-        // Select specific keypoints to display to avoid crowding the UI
-        // Wrist (0), Index Tip (8), Middle Tip (12)
-        const keyIndices = [0, 8, 12];
-        const keyLabels = { 0: "WRIST (0)", 8: "IDX_TIP (8)", 12: "MID_TIP (12)" };
+        // Indices: Wrist (0), Index Tip (8), Middle Tip (12), Ring Tip (16), Pinky Tip (20)
+        const displayIndices = [0, 8, 12, 16, 20];
+        const labelsMap = {
+            0: "WRIST (0)",
+            8: "IDX_TIP (8)",
+            12: "MID_TIP (12)",
+            16: "RNG_TIP (16)",
+            20: "PNK_TIP (20)"
+        };
         
-        keyIndices.forEach(idx => {
+        displayIndices.forEach(idx => {
             const lm = landmarks[idx];
             if (!lm) return;
             
             const cellLabel = document.createElement("div");
             cellLabel.className = "matrix-item highlight";
-            cellLabel.textContent = keyLabels[idx];
-            
-            const cellX = document.createElement("div");
-            cellX.className = "matrix-item";
-            cellX.textContent = `X: ${lm.x.toFixed(4)}`;
-            
-            const cellY = document.createElement("div");
-            cellY.className = "matrix-item";
-            cellY.textContent = `Y: ${lm.y.toFixed(4)}`;
-            
-            matrixGrid.appendChild(cellLabel);
-            matrixGrid.appendChild(cellX);
-            matrixGrid.appendChild(cellY);
-        });
-        
-        // Add another row for Ring and Pinky tip coordinates
-        const extraIndices = [16, 20];
-        const extraLabels = { 16: "RNG_TIP(16)", 20: "PNK_TIP(20)" };
-        
-        extraIndices.forEach(idx => {
-            const lm = landmarks[idx];
-            if (!lm) return;
-            
-            const cellLabel = document.createElement("div");
-            cellLabel.className = "matrix-item highlight";
-            cellLabel.textContent = extraLabels[idx];
+            cellLabel.textContent = labelsMap[idx];
             
             const cellX = document.createElement("div");
             cellX.className = "matrix-item";
@@ -474,7 +518,30 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    // Reset output display variables
+    // Vocabulary panel highlights
+    function highlightVocab(word) {
+        clearVocabHighlights();
+        
+        // Format word: "THANK_YOU" -> "THANK YOU" matches HTML layout
+        let lookupKey = word.toUpperCase();
+        if (lookupKey === "THANK_YOU") {
+            lookupKey = "THANK_YOU";
+        }
+        
+        const el = vocabElements[lookupKey] || vocabElements[lookupKey.replace(/_/g, " ")];
+        if (el) {
+            el.classList.add("active");
+            el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+    }
+
+    function clearVocabHighlights() {
+        document.querySelectorAll(".vocab-item").forEach(item => {
+            item.classList.remove("active");
+        });
+    }
+
+    // Reset output elements
     function resetOutputs() {
         outputWord.textContent = "Sign not recognized";
         outputWord.className = "unrecognized";
@@ -483,11 +550,12 @@ document.addEventListener("DOMContentLoaded", () => {
         confidenceFill.className = "confidence-fill";
         fpsCounter.textContent = "0";
         latencyCounter.textContent = "0 ms";
-        lastSpokenWord = ""; // Reset speaker
+        clearVocabHighlights();
+        lastSpokenWord = "";
         matrixGrid.innerHTML = `<div class="matrix-empty">Awaiting Hand Landmark Stream...</div>`;
     }
 
-    // Measure system FPS
+    // Measure FPS
     function calculateFPS() {
         const now = performance.now();
         const delta = now - lastFrameTime;
@@ -500,25 +568,17 @@ document.addEventListener("DOMContentLoaded", () => {
             fpsSamples.shift();
         }
         
-        // Take average FPS over the window size
         const avgFps = Math.round(fpsSamples.reduce((a, b) => a + b, 0) / fpsSamples.length);
         fpsCounter.textContent = avgFps;
     }
 
-    // Text-to-Speech Voice Narration helper
+    // Voice narration
     function speakWord(word) {
         if ('speechSynthesis' in window) {
-            // Cancel any current speech to talk immediately
             window.speechSynthesis.cancel();
-            
-            // Clean formatting (e.g. replace underscore with space)
-            const cleanedText = word.replace(/_/g, " ").toLowerCase();
-            const utterance = new SpeechSynthesisUtterance(cleanedText);
-            
-            // Clear voice speed customization
-            utterance.rate = 0.95; 
-            utterance.pitch = 1.0;
-            
+            const utterance = new SpeechSynthesisUtterance(word);
+            utterance.rate = 1.0; 
+            utterance.pitch = 1.05;
             window.speechSynthesis.speak(utterance);
         }
     }

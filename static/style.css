@@ -277,6 +277,15 @@ input:checked + .slider:before {
     transform: translateY(-1px);
 }
 
+.vocab-item.active {
+    background: linear-gradient(135deg, var(--primary), var(--secondary));
+    border-color: transparent;
+    color: #ffffff;
+    box-shadow: 0 0 12px var(--primary-glow);
+    transform: scale(1.05);
+    font-weight: 700;
+}
+
 .footer-note {
     font-size: 0.7rem;
     color: var(--text-muted);
