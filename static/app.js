@@ -56,6 +56,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     let useWebSocket = true;
+    let lastSpokenWord = "";
     
     // Performance metrics
     let lastFrameTime = performance.now();
@@ -326,10 +327,17 @@ document.addEventListener("DOMContentLoaded", () => {
                 confidenceFill.className = "confidence-fill low-conf";
                 outputWord.textContent = "Sign not recognized";
                 outputWord.className = "unrecognized";
+                lastSpokenWord = "";
             } else {
                 confidenceFill.className = "confidence-fill high-conf";
                 outputWord.textContent = result.prediction;
                 outputWord.className = "recognized";
+                
+                // Speak the recognized sign if it changes
+                if (result.prediction !== lastSpokenWord) {
+                    lastSpokenWord = result.prediction;
+                    speakWord(result.prediction);
+                }
             }
             
             // Render coordinate stream matrix
@@ -346,6 +354,7 @@ document.addEventListener("DOMContentLoaded", () => {
             confidenceFill.style.width = "0%";
             confidenceFill.className = "confidence-fill";
             
+            lastSpokenWord = ""; // Reset speaker
             matrixGrid.innerHTML = `<div class="matrix-empty">No Hand Detected in Frame</div>`;
         }
     }
@@ -474,6 +483,7 @@ document.addEventListener("DOMContentLoaded", () => {
         confidenceFill.className = "confidence-fill";
         fpsCounter.textContent = "0";
         latencyCounter.textContent = "0 ms";
+        lastSpokenWord = ""; // Reset speaker
         matrixGrid.innerHTML = `<div class="matrix-empty">Awaiting Hand Landmark Stream...</div>`;
     }
 
@@ -493,5 +503,23 @@ document.addEventListener("DOMContentLoaded", () => {
         // Take average FPS over the window size
         const avgFps = Math.round(fpsSamples.reduce((a, b) => a + b, 0) / fpsSamples.length);
         fpsCounter.textContent = avgFps;
+    }
+
+    // Text-to-Speech Voice Narration helper
+    function speakWord(word) {
+        if ('speechSynthesis' in window) {
+            // Cancel any current speech to talk immediately
+            window.speechSynthesis.cancel();
+            
+            // Clean formatting (e.g. replace underscore with space)
+            const cleanedText = word.replace(/_/g, " ").toLowerCase();
+            const utterance = new SpeechSynthesisUtterance(cleanedText);
+            
+            // Clear voice speed customization
+            utterance.rate = 0.95; 
+            utterance.pitch = 1.0;
+            
+            window.speechSynthesis.speak(utterance);
+        }
     }
 });
