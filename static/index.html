@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AURA Sign | Real-Time Sign Language Recognition</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Background decorative glows -->
+        <div class="glow-sphere glow-sphere-1"></div>
+        <div class="glow-sphere glow-sphere-2"></div>
+
+        <!-- Sidebar / Control Panel -->
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="logo-icon">
+                    <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M12 2L2 7L12 12L22 7L12 2Z" stroke="url(#logoGrad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                        <path d="M2 17L12 22L22 17" stroke="url(#logoGrad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                        <path d="M2 12L12 17L22 12" stroke="url(#logoGrad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                        <defs>
+                            <linearGradient id="logoGrad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                                <stop stop-color="#6366f1"/>
+                                <stop offset="1" stop-color="#a855f7"/>
+                            </linearGradient>
+                        </defs>
+                    </svg>
+                </div>
+                <div class="brand-text">
+                    <h1>AURA <span>SIGN</span></h1>
+                    <p>Real-Time Hand Tracking</p>
+                </div>
+            </div>
+
+            <div class="section-title">System Status</div>
+            <div class="stats-panel">
+                <div class="stat-card">
+                    <span class="stat-label">Connection</span>
+                    <span id="connection-status" class="stat-value status-offline">Disconnected</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">FPS</span>
+                    <span id="fps-counter" class="stat-value">0</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Latency</span>
+                    <span id="latency-counter" class="stat-value">0 ms</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Tracking</span>
+                    <span id="tracking-status" class="stat-value status-inactive">Inactive</span>
+                </div>
+            </div>
+
+            <div class="section-title">Configuration</div>
+            <div class="config-panel">
+                <div class="config-row">
+                    <label for="toggle-mesh">Draw Hand Landmarks</label>
+                    <label class="switch">
+                        <input type="checkbox" id="toggle-mesh" checked>
+                        <span class="slider"></span>
+                    </label>
+                </div>
+                <div class="config-row">
+                    <label for="toggle-depth">Overlay Z-Depth Glow</label>
+                    <label class="switch">
+                        <input type="checkbox" id="toggle-depth" checked>
+                        <span class="slider"></span>
+                    </label>
+                </div>
+                <div class="config-row">
+                    <label>Min Confidence Threshold</label>
+                    <span class="badge">70% (Locked)</span>
+                </div>
+            </div>
+
+            <div class="section-title">Vocabulary & Lexicon</div>
+            <div class="vocabulary-list">
+                <div class="vocab-item">A</div>
+                <div class="vocab-item">B</div>
+                <div class="vocab-item">C</div>
+                <div class="vocab-item">YES</div>
+                <div class="vocab-item">NO</div>
+                <div class="vocab-item">HELLO</div>
+                <div class="vocab-item">THANK YOU</div>
+            </div>
+            
+            <div class="footer-note">
+                <p>Extend gestures using the python data collector CLI</p>
+            </div>
+        </aside>
+
+        <!-- Main Display Feed -->
+        <main class="main-content">
+            <header class="app-header">
+                <h2>AI Gesture Interpretation Console</h2>
+                <div class="header-actions">
+                    <button id="btn-camera" class="btn btn-primary">
+                        <span class="btn-icon">📹</span> Start Webcam
+                    </button>
+                </div>
+            </header>
+
+            <div class="console-grid">
+                <!-- Video Feed Container -->
+                <div class="card feed-card">
+                    <div class="card-header">
+                        <h3>Real-time Input Feed</h3>
+                        <div class="pulse-indicator-wrapper">
+                            <span class="pulse-dot"></span> Live Stream
+                        </div>
+                    </div>
+                    <div class="video-container">
+                        <div class="no-camera-placeholder" id="placeholder-text">
+                            <div class="placeholder-icon">📷</div>
+                            <h3>Webcam Feed Inactive</h3>
+                            <p>Click "Start Webcam" to activate hand landmark detection</p>
+                        </div>
+                        <video id="webcam-video" autoplay playsinline muted></video>
+                        <canvas id="landmark-canvas"></canvas>
+                        
+                        <!-- Overlay HUD inside webcam container -->
+                        <div class="hud-overlay" id="hud-overlay" style="display: none;">
+                            <div class="hud-box">
+                                <span class="hud-label">SENSORS ACTIVE</span>
+                                <span class="hud-value">21 LANDMARKS TRACKED</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Prediction Display Card -->
+                <div class="card prediction-card">
+                    <div class="card-header">
+                        <h3>Gesture Translation output</h3>
+                    </div>
+                    <div class="prediction-display-wrapper">
+                        <div class="prediction-main-result">
+                            <span class="prediction-label-header">Recognized Word</span>
+                            <div id="output-word" class="unrecognized">Sign not recognized</div>
+                        </div>
+                        
+                        <div class="prediction-confidence-section">
+                            <div class="confidence-header">
+                                <span>Prediction Confidence</span>
+                                <span id="output-confidence">0.0%</span>
+                            </div>
+                            <div class="confidence-progress-bar">
+                                <div id="confidence-fill" class="confidence-fill" style="width: 0%;"></div>
+                            </div>
+                            <div class="confidence-legend">
+                                <span>0%</span>
+                                <span class="threshold-marker">Threshold (70%)</span>
+                                <span>100%</span>
+                            </div>
+                        </div>
+
+                        <!-- Active Hand Coordinates Matrix visualization -->
+                        <div class="landmarks-matrix-container">
+                            <span class="prediction-label-header">Coordinate Stream (X, Y, Z)</span>
+                            <div class="matrix-grid" id="matrix-grid">
+                                <!-- Generated Dynamically -->
+                                <div class="matrix-empty">Awaiting Hand Landmark Stream...</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+</body>
+</html>

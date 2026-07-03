@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+env/
+.env
+
+# MediaPipe assets (downloaded automatically at runtime)
+hand_landmarker.task
+
+# OS files
+.DS_Store
+Thumbs.db
