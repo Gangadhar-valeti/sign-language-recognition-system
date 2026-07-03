@@ -54,7 +54,7 @@ python -m venv venv
 source venv/bin/activate  # On Windows use: venv\Scripts\activate
 
 # Install dependencies
-pip install -r requirements.txt
+pip install -r requirements-backend.txt
 ```
 
 ### 2. Generate Bootstrap Data and Train
@@ -91,9 +91,9 @@ Open [http://localhost:8000](http://localhost:8000) in your browser, click **Sta
 Render supports persistent background processes and long-lived WebSockets.
 *   **Deployment Method:** Link your Git repository using the [render.yaml](render.yaml) blueprint file.
 *   **Auto-Configuration:** Render reads the blueprint and sets the environment to Python, running:
-    *   **Build Command:** `pip install -r requirements.txt`
+    *   **Build Command:** `pip install -r requirements-backend.txt`
     *   **Start Command:** `uvicorn app:app --host 0.0.0.0 --port $PORT`
-*   **Dependencies:** `requirements.txt` specifies `opencv-python-headless` to prevent server crashes due to missing GUI window display libraries on Linux containers.
+*   **Dependencies:** `requirements-backend.txt` specifies `opencv-python-headless` to prevent server crashes due to missing GUI window display libraries on Linux containers.
 
 ### 2. Deploying the Frontend on Vercel (Static Web App)
 Vercel is used strictly for hosting the static HTML/CSS/JS frontend. This completely avoids heavy Python machine learning builds, leading to instant deployment with zero compilation errors.
