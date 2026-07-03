@@ -43,7 +43,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // --- DEPLOYMENT CONFIGURATION ---
     // If deploying the static frontend on Vercel and backend on Render,
     // set your Render app host below (e.g., "my-sign-app.onrender.com").
-    const RENDER_BACKEND_HOST = ""; 
+    const RENDER_BACKEND_HOST = "sign-language-recognition-system.onrender.com"; 
 
     const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     let wsUrl = `${wsProtocol}//${window.location.host}/ws/predict`;
