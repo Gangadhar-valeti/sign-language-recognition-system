@@ -84,13 +84,16 @@ document.addEventListener("DOMContentLoaded", () => {
                 console.log("Model weights loaded via fetch:", modelWeights.classes);
             }
             
-            // 2. Setup Fileset Resolver for WASM Tasks-Vision
-            const vision = await mpTasksVision.FilesetResolver.forVisionTasks(
+            // 2. Setup Fileset Resolver and HandLandmarker dynamically from ES module bundle
+            const visionModule = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/vision_bundle.js");
+            const { FilesetResolver, HandLandmarker } = visionModule;
+
+            const vision = await FilesetResolver.forVisionTasks(
                 "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm"
             );
             
             // 3. Load HandLandmarker
-            handLandmarker = await mpTasksVision.HandLandmarker.createFromOptions(vision, {
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
                 baseOptions: {
                     modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
                     delegate: "GPU"
